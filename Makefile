@@ -29,18 +29,18 @@ native:
 
 armv7-musl:
 	@if command -v zig >/dev/null 2>&1; then \
-		zig cc -target arm-linux-musleabi -mcpu=generic+v7a -static $(CFLAGS_COMMON) $(SRCS) -o $(OUT); \
+		zig cc -target arm-linux-musleabi -mcpu=generic+v7a -static -s $(CFLAGS_COMMON) $(SRCS) -o $(OUT); \
 	elif command -v arm-linux-musleabi-gcc >/dev/null 2>&1; then \
-		arm-linux-musleabi-gcc -march=armv7-a -mfloat-abi=soft -static $(CFLAGS_COMMON) $(SRCS) -o $(OUT); \
+		arm-linux-musleabi-gcc -march=armv7-a -mfloat-abi=soft -static -s $(CFLAGS_COMMON) $(SRCS) -o $(OUT); \
 	else \
 		echo "Need 'zig' (zig cc) or 'arm-linux-musleabi-gcc' (or Docker: alpine/zig)" >&2; exit 1; \
 	fi
 
 aarch64-musl:
 	@if command -v zig >/dev/null 2>&1; then \
-		zig cc -target aarch64-linux-musl -static $(CFLAGS_COMMON) $(SRCS) -o $(OUT); \
+		zig cc -target aarch64-linux-musl -static -s $(CFLAGS_COMMON) $(SRCS) -o $(OUT); \
 	elif command -v aarch64-linux-musl-gcc >/dev/null 2>&1; then \
-		aarch64-linux-musl-gcc -static $(CFLAGS_COMMON) $(SRCS) -o $(OUT); \
+		aarch64-linux-musl-gcc -static -s $(CFLAGS_COMMON) $(SRCS) -o $(OUT); \
 	else \
 		echo "Need 'zig' (zig cc) or 'aarch64-linux-musl-gcc'" >&2; exit 1; \
 	fi

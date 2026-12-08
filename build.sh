@@ -26,10 +26,10 @@ case "${1:-}" in
     --static-armv7)
         out="${2:-$DIR/cec-shield-armv7}"
         if command -v zig >/dev/null 2>&1; then
-            exec zig cc -target arm-linux-musleabi -mcpu=generic+v7a -static \
+            exec zig cc -target arm-linux-musleabi -mcpu=generic+v7a -static -s \
                 -std=c11 -O2 -Wall -Wextra -Werror -fno-stack-protector $SRCS -o "$out"
         elif command -v arm-linux-musleabi-gcc >/dev/null 2>&1; then
-            exec arm-linux-musleabi-gcc -march=armv7-a -mfloat-abi=soft -static \
+            exec arm-linux-musleabi-gcc -march=armv7-a -mfloat-abi=soft -static -s \
                 -std=c11 -O2 -Wall -Wextra -Werror -fno-stack-protector $SRCS -o "$out"
         else
             echo "error: install zig or arm-linux-musleabi-gcc for static musl builds" >&2
@@ -39,10 +39,10 @@ case "${1:-}" in
     --static-aarch64)
         out="${2:-$DIR/cec-shield-aarch64}"
         if command -v zig >/dev/null 2>&1; then
-            exec zig cc -target aarch64-linux-musl -static \
+            exec zig cc -target aarch64-linux-musl -static -s \
                 -std=c11 -O2 -Wall -Wextra -Werror -fno-stack-protector $SRCS -o "$out"
         elif command -v aarch64-linux-musl-gcc >/dev/null 2>&1; then
-            exec aarch64-linux-musl-gcc -static \
+            exec aarch64-linux-musl-gcc -static -s \
                 -std=c11 -O2 -Wall -Wextra -Werror -fno-stack-protector $SRCS -o "$out"
         else
             echo "error: install zig or aarch64-linux-musl-gcc for static musl builds" >&2
