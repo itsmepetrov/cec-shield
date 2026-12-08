@@ -54,8 +54,8 @@ int rtk_discover_platform(rtk_platform_t *out, char *err_buf, size_t err_sz)
         snprintf(err_buf, err_sz, "uname failed");
         return -1;
     }
-    snprintf(out->kernel, sizeof(out->kernel), "%s", u.release);
-    snprintf(out->arch, sizeof(out->arch), "%s", u.machine);
+    snprintf(out->kernel, sizeof(out->kernel), "%.63s", u.release);
+    snprintf(out->arch, sizeof(out->arch), "%.31s", u.machine);
 
     if (!strstr(u.machine, "arm") && !strstr(u.machine, "aarch64")) {
         snprintf(err_buf, err_sz, "unsupported arch: %s", u.machine);
@@ -85,7 +85,7 @@ int rtk_discover_platform(rtk_platform_t *out, char *err_buf, size_t err_sz)
                 memcpy(hex, name, hlen);
                 hex[hlen] = '\0';
                 out->phys_base = (uint32_t)strtoul(hex, NULL, 16);
-                snprintf(out->dev_name, sizeof(out->dev_name), "%s", name);
+                snprintf(out->dev_name, sizeof(out->dev_name), "%.63s", name);
                 found = 1;
                 break;
             }

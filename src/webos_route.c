@@ -264,7 +264,7 @@ void webos_inspect_route(const shield_config_t *cfg, route_state_t *out)
 
     out->armed = 1;
     snprintf(out->summary, sizeof(out->summary),
-             "ACTIVE input=%s avr=%s@%s(pa=0x%04x) mask=0x%x sources=[%s]",
+             "ACTIVE input=%.32s avr=%.32s@%.16s(pa=0x%04x) mask=0x%x sources=[%.170s]",
              cur_in[0] ? cur_in : "app", out->avr_name, out->avr_port,
              (unsigned)out->avr_pa, out->src_la_mask, src_list);
 }

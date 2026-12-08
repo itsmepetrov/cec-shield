@@ -181,7 +181,7 @@ int config_load(shield_config_t *cfg, const char *exe_dir, const char *cli_path,
             copy_str(path, sizeof(path), env_p);
             explicit_path = 1;
         } else if (exe_dir && exe_dir[0]) {
-            snprintf(path, sizeof(path), "%s/config.json", exe_dir);
+            snprintf(path, sizeof(path), "%.220s/config.json", exe_dir);
         }
     }
 
@@ -189,14 +189,14 @@ int config_load(shield_config_t *cfg, const char *exe_dir, const char *cli_path,
     if (path[0] && stat(path, &st) == 0 && S_ISREG(st.st_mode)) {
         char *text = read_file_all(path);
         if (!text) {
-            snprintf(err_buf, err_sz, "cannot read %s", path);
+            snprintf(err_buf, err_sz, "cannot read %.200s", path);
             return -1;
         }
         json_val_t *root = json_parse(text);
         free(text);
         if (!root || root->type != JSON_OBJ) {
             json_free(root);
-            snprintf(err_buf, err_sz, "invalid JSON object in %s", path);
+            snprintf(err_buf, err_sz, "invalid JSON object in %.200s", path);
             return -1;
         }
 
@@ -285,7 +285,7 @@ int config_load(shield_config_t *cfg, const char *exe_dir, const char *cli_path,
 
         json_free(root);
     } else if (explicit_path) {
-        snprintf(err_buf, err_sz, "config file not found: %s", path);
+        snprintf(err_buf, err_sz, "config file not found: %.200s", path);
         return -1;
     }
 

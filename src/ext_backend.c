@@ -258,7 +258,7 @@ static int http_call_native(const char *method, const char *host, const char *po
     hints.ai_family = AF_INET;
     hints.ai_socktype = SOCK_STREAM;
     if (getaddrinfo(host, port, &hints, &res) != 0 || !res) {
-        snprintf(err, err_sz, "DNS failed for %s", host);
+        snprintf(err, err_sz, "DNS failed for %.80s", host);
         return -1;
     }
 
@@ -279,7 +279,7 @@ static int http_call_native(const char *method, const char *host, const char *po
         int e = errno;
         close(fd);
         freeaddrinfo(res);
-        snprintf(err, err_sz, "connect %s:%s failed (%s)", host, port, strerror(e));
+        snprintf(err, err_sz, "connect %.64s:%.16s failed (%.48s)", host, port, strerror(e));
         return -1;
     }
     freeaddrinfo(res);
@@ -441,10 +441,10 @@ static int invoke_http_endpoint(const http_config_t *hc, const http_endpoint_t *
         char *colon = strchr(hostport, ':');
         if (colon) {
             *colon = '\0';
-            snprintf(host, sizeof(host), "%s", hostport);
-            snprintf(port, sizeof(port), "%s", colon + 1);
+            snprintf(host, sizeof(host), "%.255s", hostport);
+            snprintf(port, sizeof(port), "%.15s", colon + 1);
         } else {
-            snprintf(host, sizeof(host), "%s", hostport);
+            snprintf(host, sizeof(host), "%.255s", hostport);
             snprintf(port, sizeof(port), "80");
         }
         if (http_call_native(method, host, port, path, hc, ep, timeout_ms, resp, sizeof(resp), err, err_sz) != 0)
