@@ -169,13 +169,15 @@ void webos_inspect_route(const shield_config_t *cfg, route_state_t *out)
         return;
     }
 
+    /*
+     * Note: do NOT reject solely on top-level arcDevice==false. On LG webOS with eARC
+     * (especially after hot-plug or Quick Start+ resume), eim/getAllInputStatus often
+     * reports arcDevice=false while soundOutput=="external_arc", arcDevicePower==0, and
+     * the AVR's SIMPLINK LA-5 entry is live and hdmiPlugIn==true on the ARC port.
+     * Rely on soundOutput=="external_arc" + plugged SIMPLINK LA-5 + dead-AVR CEC ping.
+     */
     const json_val_t *jarc = json_obj_get(jst, "arcDevice");
-    if (jarc && jarc->type == JSON_BOOL && !jarc->u.b) {
-        snprintf(out->summary, sizeof(out->summary), "arcDevice=false input=%s",
-                 cur_in[0] ? cur_in : "app");
-        json_free(jst);
-        return;
-    }
+    int arc_flag = (jarc && jarc->type == JSON_BOOL) ? (jarc->u.b ? 1 : 0) : -1;
 
     const json_val_t *devs = json_obj_get(jst, "devices");
     int avr_found = 0;
@@ -249,6 +251,9 @@ void webos_inspect_route(const shield_config_t *cfg, route_state_t *out)
         if (avr_unplugged_port[0]) {
             snprintf(out->summary, sizeof(out->summary), "avr_unplugged port=%s input=%s",
                      avr_unplugged_port, cur_in[0] ? cur_in : "app");
+        } else if (arc_flag == 0) {
+            snprintf(out->summary, sizeof(out->summary), "no_avr_la5 arcDevice=false input=%s",
+                     cur_in[0] ? cur_in : "app");
         } else {
             snprintf(out->summary, sizeof(out->summary), "no_avr_la5 input=%s",
                      cur_in[0] ? cur_in : "app");

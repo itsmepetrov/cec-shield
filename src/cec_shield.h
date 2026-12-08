@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define CEC_SHIELD_VERSION "1.0.1"
+#define CEC_SHIELD_VERSION "1.0.2"
 
 #define RUN_DIR    "/run/cec-shield"
 #define LOCK_FILE  "/run/cec-shield/lock"

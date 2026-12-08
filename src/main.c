@@ -83,6 +83,11 @@ static void format_stats(const shield_stats_t *st, const char *bname, char *buf,
              st->shared_gaps, st->max_gap_us, st->rt_ok_mask, st->last_vol_byte);
 }
 
+static int is_generic_avr_name(const char *s)
+{
+    return !s || !s[0] || strcmp(s, "AVR") == 0;
+}
+
 static uint64_t mono_sec(void)
 {
     struct timespec t;
@@ -254,10 +259,13 @@ int main(int argc, char **argv)
         route_state_t rt;
         webos_inspect_route(&cfg, &rt);
 
+        int name_changed = (!is_generic_avr_name(rt.avr_name) &&
+                            !is_generic_avr_name(prev_avr_name) &&
+                            strcmp(rt.avr_name, prev_avr_name) != 0);
         int avr_swapped = (rt.armed && was_armed && prev_avr_port[0] &&
                            (strcmp(rt.avr_port, prev_avr_port) != 0 ||
                             rt.avr_pa != prev_avr_pa ||
-                            strcmp(rt.avr_name, prev_avr_name) != 0));
+                            name_changed));
         if ((was_armed && !rt.armed) || avr_swapped) {
             cec_engine_reset_avr_profile();
             nudged_mask = 0;
