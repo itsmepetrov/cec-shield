@@ -24,6 +24,7 @@
 #include <string.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
+#include <sys/syscall.h>
 #include <time.h>
 #include <unistd.h>
 
@@ -565,7 +566,9 @@ static void *rt_wire_worker(void *arg)
     struct sched_param sp;
     memset(&sp, 0, sizeof(sp));
     sp.sched_priority = 90;
-    if (sched_setscheduler(0, SCHED_FIFO, &sp) == 0)
+    /* musl stubs sched_setscheduler() with ENOSYS; pthread_setschedparam() + SYS_sched_setscheduler work on both glibc & musl */
+    if (pthread_setschedparam(pthread_self(), SCHED_FIFO, &sp) == 0 ||
+        syscall(SYS_sched_setscheduler, 0, SCHED_FIFO, &sp) == 0)
         __atomic_or_fetch(&g_stats.rt_ok_mask, (1u << slot), __ATOMIC_RELAXED);
 
     while (__atomic_load_n(&g_running, __ATOMIC_ACQUIRE)) {
