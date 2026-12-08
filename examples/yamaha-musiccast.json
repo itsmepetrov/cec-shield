@@ -1,0 +1,17 @@
+{
+  "backend": "http",
+  "fallback_to_cec": true,
+  "tv0_fallback": "auto",
+  "only_active_input": false,
+  "http": {
+    "timeout_ms": 400,
+    "vol_up":   { "method": "GET", "url": "http://yamaha.local/YamahaExtendedControl/v1/main/setVolume?volume=up" },
+    "vol_down": { "method": "GET", "url": "http://yamaha.local/YamahaExtendedControl/v1/main/setVolume?volume=down" },
+    "mute_on":  { "method": "GET", "url": "http://yamaha.local/YamahaExtendedControl/v1/main/setMute?enable=true" },
+    "mute_off": { "method": "GET", "url": "http://yamaha.local/YamahaExtendedControl/v1/main/setMute?enable=false" },
+    "status":   { "method": "GET", "url": "http://yamaha.local/YamahaExtendedControl/v1/main/getStatus" },
+    "volume_json_path": "volume",
+    "volume_max": 161,
+    "mute_json_path": "mute"
+  }
+}

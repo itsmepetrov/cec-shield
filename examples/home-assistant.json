@@ -1,0 +1,41 @@
+{
+  "backend": "http",
+  "fallback_to_cec": true,
+  "tv0_fallback": "auto",
+  "only_active_input": false,
+  "http": {
+    "timeout_ms": 600,
+    "verify_ssl": false,
+    "headers": {
+      "Authorization": "Bearer YOUR_LONG_LIVED_ACCESS_TOKEN",
+      "Content-Type": "application/json"
+    },
+    "vol_up": {
+      "method": "POST",
+      "url": "http://homeassistant.local:8123/api/services/media_player/volume_up",
+      "body": { "entity_id": "media_player.avr" }
+    },
+    "vol_down": {
+      "method": "POST",
+      "url": "http://homeassistant.local:8123/api/services/media_player/volume_down",
+      "body": { "entity_id": "media_player.avr" }
+    },
+    "mute_on": {
+      "method": "POST",
+      "url": "http://homeassistant.local:8123/api/services/media_player/volume_mute",
+      "body": { "entity_id": "media_player.avr", "is_volume_muted": true }
+    },
+    "mute_off": {
+      "method": "POST",
+      "url": "http://homeassistant.local:8123/api/services/media_player/volume_mute",
+      "body": { "entity_id": "media_player.avr", "is_volume_muted": false }
+    },
+    "status": {
+      "method": "GET",
+      "url": "http://homeassistant.local:8123/api/states/media_player.avr"
+    },
+    "volume_json_path": "attributes.volume_level",
+    "volume_scale": 100,
+    "mute_json_path": "attributes.is_volume_muted"
+  }
+}

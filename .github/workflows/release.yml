@@ -1,0 +1,41 @@
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*'
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.14.0
+
+      - name: Build static ARMv7 & AArch64 release binaries
+        run: |
+          make TARGET=armv7-musl OUT=cec-shield-armv7
+          make TARGET=aarch64-musl OUT=cec-shield-aarch64
+          sha256sum cec-shield-armv7 cec-shield-aarch64 > SHA256SUMS
+          file cec-shield-armv7 cec-shield-aarch64
+          cat SHA256SUMS
+
+      - name: Create GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          gh release create "${GITHUB_REF_NAME}" \
+            cec-shield-armv7 \
+            cec-shield-aarch64 \
+            SHA256SUMS \
+            init.d/67-cec-shield \
+            --title "cec-shield ${GITHUB_REF_NAME}" \
+            --generate-notes

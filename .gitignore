@@ -1,0 +1,7 @@
+cec-shield
+cec-shield-armv7
+cec-shield-aarch64
+*.o
+*.so
+config.json
+.DS_Store

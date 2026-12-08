@@ -1,0 +1,44 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Setup Zig
+        uses: mlugg/setup-zig@v2
+        with:
+          version: 0.14.0
+
+      - name: Validate shell scripts and example JSON configs
+        run: |
+          sh -n build.sh
+          sh -n install.sh
+          sh -n init.d/67-cec-shield
+          for f in examples/*.json; do
+            python3 -m json.tool "$f" >/dev/null
+          done
+
+      - name: Build native Linux x86_64 (gcc -Wall -Wextra -Werror)
+        run: |
+          make CC=gcc OUT=./cec-shield-x86_64
+          ./cec-shield-x86_64 --version
+
+      - name: Build static ARMv7 (musl via zig cc)
+        run: |
+          make TARGET=armv7-musl OUT=./cec-shield-armv7
+          file ./cec-shield-armv7
+          ls -lh ./cec-shield-armv7
+
+      - name: Build static AArch64 (musl via zig cc)
+        run: |
+          make TARGET=aarch64-musl OUT=./cec-shield-aarch64
+          file ./cec-shield-aarch64
+          ls -lh ./cec-shield-aarch64

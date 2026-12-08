@@ -1,0 +1,49 @@
+name: Compatibility Report
+description: Report a tested LG webOS TV + AVR/Soundbar combination
+title: "[Compat] <LG TV Model> + <AVR/Soundbar Model>"
+labels: ["compatibility"]
+body:
+  - type: input
+    id: tv_model
+    attributes:
+      label: LG TV Model & webOS Version
+      placeholder: "e.g., LG 86NANO906NA, webOS 5.6.2"
+    validations:
+      required: true
+  - type: input
+    id: avr_model
+    attributes:
+      label: AVR / Soundbar Model
+      placeholder: "e.g., NAD C 700 (BluOS 4.18)"
+    validations:
+      required: true
+  - type: input
+    id: sources
+    attributes:
+      label: HDMI Sources
+      placeholder: "e.g., Apple TV 4K 3rd gen, Xbox Series X"
+    validations:
+      required: true
+  - type: textarea
+    id: check_output
+    attributes:
+      label: Output of `cec-shield --check`
+      render: shell
+    validations:
+      required: true
+  - type: dropdown
+    id: result
+    attributes:
+      label: Result
+      options:
+        - Works cleanly (pure CEC)
+        - Works with custom config.json
+        - Unsupported SoC (--check failed)
+        - Partial / Issue (describe below)
+    validations:
+      required: true
+  - type: textarea
+    id: notes
+    attributes:
+      label: Additional notes / logs
+      placeholder: "Any quirks, logs from /run/cec-shield/events.log, etc."

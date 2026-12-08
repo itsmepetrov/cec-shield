@@ -1,0 +1,18 @@
+{
+  "backend": "http",
+  "fallback_to_cec": true,
+  "tv0_fallback": "auto",
+  "only_active_input": false,
+  "exclude_inputs": [],
+  "exclude_names": [],
+  "http": {
+    "timeout_ms": 400,
+    "vol_up":   { "method": "GET", "url": "http://bluos-avr.local:11000/Volume?db=1" },
+    "vol_down": { "method": "GET", "url": "http://bluos-avr.local:11000/Volume?db=-1" },
+    "mute_on":  { "method": "GET", "url": "http://bluos-avr.local:11000/Volume?mute=1" },
+    "mute_off": { "method": "GET", "url": "http://bluos-avr.local:11000/Volume?mute=0" },
+    "status":   { "method": "GET", "url": "http://bluos-avr.local:11000/Volume" },
+    "volume_regex": "<volume[^>]*>([0-9]+)</volume>",
+    "mute_regex": "mute=\"(1)\""
+  }
+}

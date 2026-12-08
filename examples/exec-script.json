@@ -1,0 +1,10 @@
+{
+  "backend": "exec",
+  "fallback_to_cec": true,
+  "tv0_fallback": "auto",
+  "only_active_input": false,
+  "exec": {
+    "command": ["/var/lib/webosbrew/cec-shield/my-avr-handler.sh"],
+    "timeout_ms": 1000
+  }
+}
