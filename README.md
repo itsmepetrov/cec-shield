@@ -119,7 +119,7 @@ To customize routing filters or enable a custom out-of-band HTTP/HTTPS or script
 | `fallback_to_cec` | `true` | Automatically fall back to pure-CEC `05:44` replay if an HTTP/exec call fails or times out |
 | `tv0_fallback` | `"auto"` | `"auto"` (380 ms deferred safety net with dual-sender suppression) or `"off"` |
 | `only_active_input` | `false` | `false` shields all connected SIMPLINK sources simultaneously; `true` restricts to the active HDMI input |
-| `auto_hpd_recover` | `true` | Automatically issue a software HPD restart on the ARC port (`/dev/video12`, `system.arcPort`) if the AVR is plugged in & `external_arc` is active but LA-5 ignores all CEC pings (e.g. after AirPlay or long TV standby); max 2 attempts with 45 s cooldown |
+| `auto_hpd_recover` | `true` | Automatically issue a software HPD restart on the ARC port (`/dev/video12`, `system.arcPort`) if the AVR is plugged in & `external_arc` is active but LA-5 ignores all CEC pings (e.g. after AirPlay or long TV standby); max 2 attempts with 30 s cooldown |
 | `exclude_inputs` | `[]` | HDMI input IDs to skip, e.g. `["HDMI_1"]` |
 | `exclude_names` | `[]` | Case-insensitive OSD name substrings to skip, e.g. `["playstation"]` |
 | `verbose` | `false` | Log every decoded CEC frame to `/run/cec-shield/events.log` (auto-rotated at 64 KiB in RAM) |

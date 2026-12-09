@@ -267,7 +267,7 @@ int main(int argc, char **argv)
     uint32_t nudged_mask = 0;
     uint32_t prev_announce_seq = 0;
 
-    static const uint64_t reprobe_delays[3] = { 3, 8, 20 };
+    static const uint64_t reprobe_delays[3] = { 2, 6, 15 };
     int reprobe_idx = 0;
     uint64_t next_reprobe_at = 0;
     uint64_t last_stats_log = mono_sec();
@@ -400,14 +400,14 @@ int main(int argc, char **argv)
                 uint64_t now_chk = mono_sec();
                 if (unresponsive_since_s == 0)
                     unresponsive_since_s = now_chk;
-                uint64_t wait_s = (rt.armed && st_now.avr_dead) ? 4ULL : 8ULL;
+                uint64_t wait_s = rt.armed ? 2ULL : 4ULL;
                 if (hpd_attempts < 2 &&
                     now_chk >= unresponsive_since_s + wait_s &&
-                    (last_hpd_kick_s == 0 || now_chk >= last_hpd_kick_s + 45ULL)) {
+                    (last_hpd_kick_s == 0 || now_chk >= last_hpd_kick_s + 30ULL)) {
                     int p1 = cec_engine_poll_la(5);
                     int p2 = p1;
                     if (p1 != 0) {
-                        struct timespec pg = { 0, 250000000 }; /* 250ms */
+                        struct timespec pg = { 0, 150000000 }; /* 150ms */
                         nanosleep(&pg, NULL);
                         p2 = cec_engine_poll_la(5);
                     }
