@@ -11,9 +11,46 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#include <sys/ioctl.h>
 #include <sys/wait.h>
 #include <time.h>
 #include <unistd.h>
+
+/*
+ * Linux V4L2 extended controls ABI for LG webOS Realtek HDMI HPD control (/dev/video12),
+ * matching LG's native /usr/sbin/arccontroller EarcConnection::offonHPD(int port).
+ */
+struct v4l2_ext_control_abi {
+    uint32_t id;
+    uint32_t size;
+    uint32_t reserved2[1];
+    union {
+        void    *ptr;
+        uint64_t value64;
+    };
+} __attribute__((packed));
+
+struct v4l2_ext_controls_abi {
+    uint32_t ctrl_class;
+    uint32_t count;
+    uint32_t error_idx;
+    uint32_t reserved[2];
+    struct v4l2_ext_control_abi *controls;
+};
+
+struct v4l2_ext_hdmi_hpd_abi {
+    uint32_t port;      /* 1..4 (webOS system.arcPort) */
+    uint32_t hpd_state; /* 0=disable, 1=enable, 2=restart (off->on) */
+};
+
+_Static_assert(sizeof(struct v4l2_ext_control_abi) == 20, "v4l2_ext_control ABI size");
+_Static_assert(sizeof(struct v4l2_ext_controls_abi) == (sizeof(void *) == 8 ? 32 : 24),
+               "v4l2_ext_controls ABI size");
+
+#define LG_V4L2_HDMI_DEV        "/dev/video12"
+#define LG_V4L2_CTRL_CLASS_USER UINT32_C(0x00980000)
+#define LG_V4L2_CID_HDMI_HPD    UINT32_C(0x00985909)
+#define LG_VIDIOC_S_EXT_CTRLS   (0xC0000000UL | ((unsigned long)sizeof(struct v4l2_ext_controls_abi) << 16) | ((unsigned long)'V' << 8) | 72UL)
 
 static uint64_t now_ms(void)
 {
@@ -123,6 +160,62 @@ static int is_excluded_name(const shield_config_t *cfg, const char *osd_name)
     return 0;
 }
 
+int webos_get_arc_port(void)
+{
+    static int cached = -1;
+    if (cached > 0)
+        return cached;
+
+    json_val_t *jcfg = luna_call("com.webos.service.config/getConfigs",
+                                 "{\"configNames\":[\"system.arcPort\"]}");
+    if (!jcfg)
+        return 0;
+
+    int port = 0;
+    const json_val_t *cfgs = json_obj_get(jcfg, "configs");
+    if (cfgs) {
+        int p = json_as_int(json_obj_get(cfgs, "system.arcPort"), 0);
+        if (p >= 1 && p <= 4) {
+            port = p;
+            cached = p;
+        }
+    }
+    json_free(jcfg);
+    return port;
+}
+
+int webos_arc_hpd_kick(int port)
+{
+    if (port < 1 || port > 4)
+        return -EINVAL;
+
+    int fd = open(LG_V4L2_HDMI_DEV, O_RDWR | O_CLOEXEC);
+    if (fd < 0)
+        return -errno;
+
+    struct v4l2_ext_hdmi_hpd_abi hpd;
+    hpd.port = (uint32_t)port;
+    hpd.hpd_state = 2u; /* HPD restart (OFF -> ON) */
+
+    struct v4l2_ext_control_abi ctrl;
+    memset(&ctrl, 0, sizeof(ctrl));
+    ctrl.id = LG_V4L2_CID_HDMI_HPD;
+    ctrl.size = (uint32_t)sizeof(hpd);
+    ctrl.ptr = &hpd;
+
+    struct v4l2_ext_controls_abi ctrls;
+    memset(&ctrls, 0, sizeof(ctrls));
+    ctrls.ctrl_class = LG_V4L2_CTRL_CLASS_USER;
+    ctrls.count = 1u;
+    ctrls.controls = &ctrl;
+
+    int rc = 0;
+    if (ioctl(fd, LG_VIDIOC_S_EXT_CTRLS, &ctrls) < 0)
+        rc = -errno;
+    close(fd);
+    return rc;
+}
+
 void webos_inspect_route(const shield_config_t *cfg, route_state_t *out)
 {
     memset(out, 0, sizeof(*out));
@@ -137,6 +230,7 @@ void webos_inspect_route(const shield_config_t *cfg, route_state_t *out)
         return;
     }
     json_free(jpwr);
+    out->tv_active = 1;
 
     /* 2. Audio output must be external_arc */
     json_val_t *jsout = luna_call("com.webos.service.audio/getSoundOutput", "{}");
@@ -147,6 +241,8 @@ void webos_inspect_route(const shield_config_t *cfg, route_state_t *out)
         return;
     }
     json_free(jsout);
+    out->sound_arc = 1;
+    out->arc_port = webos_get_arc_port();
 
     /* 3. Current input */
     char cur_in[64] = "";
@@ -189,6 +285,7 @@ void webos_inspect_route(const shield_config_t *cfg, route_state_t *out)
         for (size_t di = 0; di < devs->u.arr.len; di++) {
             const json_val_t *dev = devs->u.arr.items[di];
             const char *dev_id = json_as_str(json_obj_get(dev, "id"), "");
+            int dev_port = json_as_int(json_obj_get(dev, "port"), 0);
             int dev_excl = is_excluded_input(cfg, dev_id);
 
             const json_val_t *jplug = json_obj_get(dev, "hdmiPlugIn");
@@ -196,6 +293,9 @@ void webos_inspect_route(const shield_config_t *cfg, route_state_t *out)
             int dev_plugged = 1;
             if (jplug && jplug->type == JSON_BOOL && !jplug->u.b) dev_plugged = 0;
             if (jconn && jconn->type == JSON_BOOL && !jconn->u.b) dev_plugged = 0;
+
+            if (out->arc_port > 0 && dev_port == out->arc_port && dev_plugged)
+                out->arc_port_plugged = 1;
 
             const json_val_t *subs = json_obj_get(dev, "subList");
             if (!subs || subs->type != JSON_ARR)
@@ -217,6 +317,11 @@ void webos_inspect_route(const shield_config_t *cfg, route_state_t *out)
                         continue;
                     }
                     avr_found = 1;
+                    out->avr_found = 1;
+                    if (out->arc_port == 0 && dev_port >= 1 && dev_port <= 4)
+                        out->arc_port = dev_port;
+                    if (dev_plugged)
+                        out->arc_port_plugged = 1;
                     snprintf(out->avr_port, sizeof(out->avr_port), "%s", dev_id);
                     if (pa > 0) out->avr_pa = (uint16_t)pa;
                     snprintf(out->avr_name, sizeof(out->avr_name), "%s", osd[0] ? osd : "AVR");

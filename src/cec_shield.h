@@ -4,7 +4,7 @@
 #include <stddef.h>
 #include <stdint.h>
 
-#define CEC_SHIELD_VERSION "1.0.2"
+#define CEC_SHIELD_VERSION "1.1.0"
 
 #define RUN_DIR    "/run/cec-shield"
 #define LOCK_FILE  "/run/cec-shield/lock"
@@ -148,6 +148,7 @@ typedef struct {
     int           fallback_to_cec;   /* default 1 */
     int           tv0_mode;          /* TV0_MODE_AUTO / TV0_MODE_OFF */
     int           only_active_input; /* default 0 */
+    int           auto_hpd_recover;  /* default 1: software ARC HPD restart if LA-5 unresponsive */
     int           verbose;           /* default 0 */
     char          exclude_inputs[MAX_EXCLUDES][MAX_STR_SHORT];
     int           exclude_input_count;
@@ -182,6 +183,11 @@ int rtk_discover_with_retry(rtk_platform_t *out, volatile int *stop_flag, int ma
 
 typedef struct {
     int      armed;
+    int      tv_active;
+    int      sound_arc;
+    int      avr_found;
+    int      arc_port;          /* 1..4 from webOS system.arcPort (0 if unknown) */
+    int      arc_port_plugged;  /* 1 if HDMI_<arc_port> is physically plugged in */
     uint32_t src_la_mask;
     uint16_t avr_pa;
     int      active_la;
@@ -191,6 +197,8 @@ typedef struct {
 } route_state_t;
 
 void webos_inspect_route(const shield_config_t *cfg, route_state_t *out);
+int  webos_get_arc_port(void);
+int  webos_arc_hpd_kick(int port);
 
 /* ==================== Core CEC Engine (cec_engine.c) ==================== */
 

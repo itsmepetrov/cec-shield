@@ -129,6 +129,7 @@ void config_init_defaults(shield_config_t *cfg)
     cfg->fallback_to_cec = 1;
     cfg->tv0_mode = TV0_MODE_AUTO;
     cfg->only_active_input = 0;
+    cfg->auto_hpd_recover = 1;
     cfg->verbose = 0;
     cfg->http.timeout_ms = 400;
     cfg->http.verify_ssl = 1;
@@ -209,6 +210,7 @@ int config_load(shield_config_t *cfg, const char *exe_dir, const char *cli_path,
         const char *tv0s = json_as_str(json_obj_get(root, "tv0_fallback"), "auto");
         cfg->tv0_mode = (strcasecmp(tv0s, "off") == 0) ? TV0_MODE_OFF : TV0_MODE_AUTO;
         cfg->only_active_input = json_as_bool(json_obj_get(root, "only_active_input"), 0);
+        cfg->auto_hpd_recover = json_as_bool(json_obj_get(root, "auto_hpd_recover"), 1);
         cfg->verbose = json_as_bool(json_obj_get(root, "verbose"), 0);
 
         const json_val_t *ex_in = json_obj_get(root, "exclude_inputs");
@@ -298,6 +300,13 @@ int config_load(shield_config_t *cfg, const char *exe_dir, const char *cli_path,
     if (cli_backend && cli_backend[0]) {
         int b = parse_backend_name(cli_backend);
         if (b >= 0) cfg->backend = b;
+    }
+    const char *env_hpd = getenv("CEC_SHIELD_AUTO_HPD_RECOVER");
+    if (env_hpd && env_hpd[0]) {
+        if (strcmp(env_hpd, "0") == 0 || strcasecmp(env_hpd, "false") == 0)
+            cfg->auto_hpd_recover = 0;
+        else if (strcmp(env_hpd, "1") == 0 || strcasecmp(env_hpd, "true") == 0)
+            cfg->auto_hpd_recover = 1;
     }
     const char *env_v = getenv("CEC_SHIELD_VERBOSE");
     if (env_v && strcmp(env_v, "1") == 0) cfg->verbose = 1;
