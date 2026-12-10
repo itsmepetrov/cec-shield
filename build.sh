@@ -13,6 +13,7 @@ set -eu
 DIR="$(cd "$(dirname "$0")" && pwd)"
 SRCS="
 $DIR/src/main.c
+$DIR/src/supervisor.c
 $DIR/src/log.c
 $DIR/src/json.c
 $DIR/src/config.c

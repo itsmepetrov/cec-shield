@@ -8,6 +8,7 @@
 
 SRCS := \
 	src/main.c \
+	src/supervisor.c \
 	src/log.c \
 	src/json.c \
 	src/config.c \
@@ -20,7 +21,7 @@ CFLAGS_COMMON := -std=c11 -O2 -Wall -Wextra -Werror -fno-stack-protector
 OUT ?= cec-shield
 TARGET ?= native
 
-.PHONY: all clean armv7-musl aarch64-musl tvlibs
+.PHONY: all clean test armv7-musl aarch64-musl tvlibs
 
 all: $(TARGET)
 
@@ -48,6 +49,11 @@ aarch64-musl:
 tvlibs:
 	@test -n "$(TV_LIBS)" && test -n "$(ARM_INC)" || { echo "Usage: make TARGET=tvlibs TV_LIBS=... ARM_INC=... [OUT=cec-shield]" >&2; exit 2; }
 	./build.sh "$(TV_LIBS)" "$(ARM_INC)" "$(OUT)"
+
+test:
+	$(CC) $(CFLAGS_COMMON) -Isrc tests/test_supervisor.c src/supervisor.c -o /tmp/test_cec_shield_supervisor
+	/tmp/test_cec_shield_supervisor
+	rm -f /tmp/test_cec_shield_supervisor
 
 clean:
 	rm -f cec-shield cec-shield-armv7 cec-shield-aarch64

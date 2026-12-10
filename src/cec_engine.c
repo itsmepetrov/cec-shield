@@ -168,9 +168,10 @@ static volatile uint64_t g_last_native_key_us = 0;
 static volatile uint64_t g_last_src5_key_us[16];
 static volatile uint64_t g_last_tv_fwd_key_us = 0;
 
-/* Live confirmed AVR volume state: bit7=mute, bits6..0=volume(0..100), 0xFF=unknown */
+/* Live confirmed AVR volume & SAM state: bit7=mute, bits6..0=volume(0..100), 0xFF=unknown */
 static volatile uint32_t g_vol_byte = 0xFF;
 static volatile uint64_t g_vol_updated_us = 0;
+static volatile uint64_t g_sam_updated_us = 0;
 
 /* Per-LA known volume byte & Audio-Status capability tracking */
 static volatile uint32_t g_src_known_vol[16];
@@ -673,37 +674,26 @@ static void *rt_wire_worker(void *arg)
 
 /* ==================== Unified Hardware CEC TX ==================== */
 
-static int tx_hw_frame(uint8_t init_addr, uint8_t dest_addr, const uint8_t *payload, int payload_len,
-                       int max_attempts, int count_as_spoof)
+static int tx_hw_acquire_excl(void)
 {
-    if (payload_len < 0 || payload_len > 8)
-        return -1;
-
-    pthread_mutex_lock(&g_tx_mu);
-
     int cec_fd = open("/dev/cec0", O_RDWR);
-    if (cec_fd < 0) {
-        pthread_mutex_unlock(&g_tx_mu);
+    if (cec_fd < 0)
         return -2;
-    }
 
     uint32_t mode = CEC_MODE_EXCL_INITIATOR;
-    int got_excl = 0;
     for (int tries = 0; tries < 60; tries++) {
-        if (ioctl(cec_fd, IOCTL_CEC_S_MODE, &mode) == 0) {
-            got_excl = 1;
-            break;
-        }
+        if (ioctl(cec_fd, IOCTL_CEC_S_MODE, &mode) == 0)
+            return cec_fd;
         struct timespec ts = { 0, 4000000 };
         nanosleep(&ts, NULL);
     }
-    if (!got_excl) {
-        close(cec_fd);
-        pthread_mutex_unlock(&g_tx_mu);
-        if (count_as_spoof) __atomic_fetch_add(&g_stats.spoof_tx_fail, 1, __ATOMIC_RELAXED);
-        return -3;
-    }
+    close(cec_fd);
+    return -3;
+}
 
+static int tx_hw_send_locked(uint8_t init_addr, uint8_t dest_addr, const uint8_t *payload,
+                             int payload_len, int max_attempts)
+{
     uint64_t tx_timeout_us = (uint64_t)(90 + (payload_len + 1) * 32) * 1000ULL;
 
     int rc = -4;
@@ -711,11 +701,15 @@ static int tx_hw_frame(uint8_t init_addr, uint8_t dest_addr, const uint8_t *payl
         uint64_t wait_start = mono_us();
         int hw_free = 0;
         while (mono_us() - wait_start < 220000ULL) {
-            int busy = (g_regs[REG_TXCR0] & TXCR0_EN) != 0;
+            uint64_t waited = mono_us() - wait_start;
+            uint32_t txst = g_regs[REG_TXCR0];
+            int tx_en  = (txst & TXCR0_EN) != 0;
+            /* Also wait briefly for any pending kernel TX completion IRQ to clear TXCR0_INT */
+            int tx_int = ((txst & TXCR0_INT) != 0) && (waited < 60000ULL);
             uint64_t rel = __atomic_load_n(&g_release_at_us, __ATOMIC_ACQUIRE);
             uint64_t arm = __atomic_load_n(&g_ack_arm_fall_us, __ATOMIC_ACQUIRE);
             int wbusy = __atomic_load_n(&g_wire_busy, __ATOMIC_ACQUIRE);
-            if (!busy && !rel && !arm && !wbusy) {
+            if (!tx_en && !tx_int && !rel && !arm && !wbusy) {
                 hw_free = 1;
                 break;
             }
@@ -817,6 +811,24 @@ static int tx_hw_frame(uint8_t init_addr, uint8_t dest_addr, const uint8_t *payl
             nanosleep(&ts, NULL);
         }
     }
+    return rc;
+}
+
+static int tx_hw_frame(uint8_t init_addr, uint8_t dest_addr, const uint8_t *payload, int payload_len,
+                       int max_attempts, int count_as_spoof)
+{
+    if (payload_len < 0 || payload_len > 8)
+        return -1;
+
+    pthread_mutex_lock(&g_tx_mu);
+    int cec_fd = tx_hw_acquire_excl();
+    if (cec_fd < 0) {
+        pthread_mutex_unlock(&g_tx_mu);
+        if (count_as_spoof) __atomic_fetch_add(&g_stats.spoof_tx_fail, 1, __ATOMIC_RELAXED);
+        return cec_fd;
+    }
+
+    int rc = tx_hw_send_locked(init_addr, dest_addr, payload, payload_len, max_attempts);
 
     close(cec_fd);
     pthread_mutex_unlock(&g_tx_mu);
@@ -824,6 +836,30 @@ static int tx_hw_frame(uint8_t init_addr, uint8_t dest_addr, const uint8_t *payl
         if (rc == 0) __atomic_fetch_add(&g_stats.spoof_tx_ok, 1, __ATOMIC_RELAXED);
         else         __atomic_fetch_add(&g_stats.spoof_tx_fail, 1, __ATOMIC_RELAXED);
     }
+    return rc;
+}
+
+/* Send 05:44:<key> followed immediately by 05:45 under a single exclusive /dev/cec0 session */
+static int tx_hw_key_pair(uint8_t key)
+{
+    pthread_mutex_lock(&g_tx_mu);
+    int cec_fd = tx_hw_acquire_excl();
+    if (cec_fd < 0) {
+        pthread_mutex_unlock(&g_tx_mu);
+        return cec_fd;
+    }
+
+    uint8_t press[2] = { 0x44, key };
+    int rc = tx_hw_send_locked(0, 5, press, 2, 2);
+    if (rc == 0) {
+        struct timespec gap = { 0, 4000000 }; /* 4ms before release */
+        nanosleep(&gap, NULL);
+        uint8_t rel_op = 0x45;
+        (void)tx_hw_send_locked(0, 5, &rel_op, 1, 2);
+    }
+
+    close(cec_fd);
+    pthread_mutex_unlock(&g_tx_mu);
     return rc;
 }
 
@@ -859,6 +895,7 @@ static void update_avr_profile_from_frame(const struct wire_frame *f)
     } else if ((op == 0x7E || op == 0x72) && f->len >= 3) {
         g_avr.sam_on = f->bytes[2] ? 1u : 0u;
         g_avr.valid_mask |= 0x10u;
+        __atomic_store_n(&g_sam_updated_us, f->end_us, __ATOMIC_RELEASE);
     } else if (op == 0x7A && f->len >= 3 && (f->bytes[2] & 0x7F) <= 100) {
         g_avr.valid_mask |= 0x20u;
         uint8_t cur_lvl = f->bytes[2] & 0x7Fu;
@@ -1302,7 +1339,7 @@ static void process_cec_replay(void)
     }
 
     if (g_pending_steps != 0 || g_pending_mute) {
-        if (now < g_last_replay_try_us + 80000ULL)
+        if (now < g_last_replay_try_us + 50000ULL)
             return;
 
         uint64_t src_end = __atomic_load_n(&g_src_tx_end_us, __ATOMIC_ACQUIRE);
@@ -1329,12 +1366,8 @@ static void process_cec_replay(void)
             key = 0x42;
         }
 
-        uint8_t press[2] = { 0x44, key };
-        int rc1 = tx_hw_frame(0, 5, press, 2, 2, 0);
+        int rc1 = tx_hw_key_pair(key);
         if (rc1 == 0) {
-            uint8_t rel_op = 0x45;
-            tx_hw_frame(0, 5, &rel_op, 1, 2, 0);
-
             if (is_mute) g_pending_mute = 0;
             else if (g_pending_steps > 0) g_pending_steps--;
             else g_pending_steps++;
@@ -1504,6 +1537,9 @@ int cec_engine_start(uint32_t phys_base, int use_ext_backend, int tv0_mode)
     __atomic_store_n(&g_frame_timeout_us, 0ULL, __ATOMIC_RELEASE);
     __atomic_store_n(&g_active_hb_us, now, __ATOMIC_RELEASE);
 
+    __atomic_store_n(&g_vol_byte, 0xFF, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_vol_updated_us, 0ULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_sam_updated_us, 0ULL, __ATOMIC_RELEASE);
     g_ring_head = g_ring_tail = 0;
     g_ext_head = g_ext_tail = 0;
     g_release_at_us = 0;
@@ -1613,6 +1649,7 @@ void cec_engine_reset_avr_profile(void)
 
     __atomic_store_n(&g_vol_byte, 0xFF, __ATOMIC_RELEASE);
     __atomic_store_n(&g_vol_updated_us, 0ULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_sam_updated_us, 0ULL, __ATOMIC_RELEASE);
     g_stats.last_vol_byte = 0xFF;
     for (int i = 0; i < 16; i++)
         __atomic_store_n(&g_src_known_vol[i], 0xFF, __ATOMIC_RELEASE);
@@ -1624,6 +1661,33 @@ void cec_engine_reset_avr_profile(void)
     shield_log("AVR profile reset");
 }
 
+void cec_engine_invalidate_dynamic_state(void)
+{
+    pthread_mutex_lock(&g_prof_mu);
+    /* Preserve static AVR identity (PA|VID|VER|FEAT = 0x0F); clear dynamic SAM(0x10)|VOL(0x20) */
+    g_avr.valid_mask &= UINT32_C(0x0F);
+    g_avr.sam_on = 1;
+    uint32_t kept = g_avr.valid_mask;
+    g_stats.avr_profile_mask = kept;
+    g_cal_prev_vol = 0xFF;
+    g_cal_key_count = 0;
+    g_cal_dir = 0;
+    pthread_mutex_unlock(&g_prof_mu);
+
+    __atomic_store_n(&g_vol_byte, 0xFF, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_vol_updated_us, 0ULL, __ATOMIC_RELEASE);
+    __atomic_store_n(&g_sam_updated_us, 0ULL, __ATOMIC_RELEASE);
+    g_stats.last_vol_byte = 0xFF;
+    for (int i = 0; i < 16; i++)
+        __atomic_store_n(&g_src_known_vol[i], 0xFF, __ATOMIC_RELEASE);
+
+    __atomic_store_n(&g_avr_dead, 0, __ATOMIC_RELEASE);
+    g_stats.avr_dead = 0;
+    g_consec_avr_nacks = 0;
+    __atomic_store_n(&g_queue_clear_req, 1, __ATOMIC_RELEASE);
+    shield_log("AVR dynamic state invalidated (static mask=0x%x)", kept);
+}
+
 int cec_engine_poll_la(int la)
 {
     if (!g_running || !g_regs || la < 1 || la > 14)
@@ -1632,29 +1696,35 @@ int cec_engine_poll_la(int la)
     return tx_hw_frame(0, (uint8_t)la, &ping_op, 1, 1, 0);
 }
 
-int cec_engine_probe_avr(int full)
+int cec_engine_probe_avr(int mode)
 {
     if (!g_running || !g_regs)
         return -1;
 
-    struct timespec wake = { 0, 25000000 };
+    struct timespec wake = { 0, 15000000 };
     nanosleep(&wake, NULL);
 
+    /* Dynamic audio state first so fast-path nudge has live SAM+volume immediately */
     static const struct { uint8_t op; uint32_t bit; long gap_ms; } queries[] = {
-        { 0x83, 0x01u, 180 },
-        { 0x8C, 0x02u,  45 },
-        { 0x9F, 0x04u,  45 },
-        { 0xA5, 0x08u,  45 },
-        { 0x7D, 0x10u,  45 },
-        { 0x71, 0x20u,  45 },
+        { 0x7D, 0x10u,  35 },
+        { 0x71, 0x20u,  35 },
+        { 0x83, 0x01u, 100 },
+        { 0x8C, 0x02u,  40 },
+        { 0x9F, 0x04u,  40 },
+        { 0xA5, 0x08u,  40 },
     };
 
+    size_t qcount = (mode == PROBE_DYNAMIC_ONLY) ? 2u : (sizeof(queries) / sizeof(queries[0]));
+    uint64_t wait_us = (mode == PROBE_DYNAMIC_ONLY) ? 140000ULL : 170000ULL;
+    long retry_gap_ns = (mode == PROBE_DYNAMIC_ONLY) ? 50000000L : 70000000L;
+    long prev_gap_ms = 0;
+
     __atomic_store_n(&g_probing, 1, __ATOMIC_RELEASE);
-    for (size_t i = 0; i < sizeof(queries) / sizeof(queries[0]); i++) {
+    for (size_t i = 0; i < qcount; i++) {
         uint8_t op = queries[i].op;
         uint32_t bit = queries[i].bit;
 
-        if (!full) {
+        if (mode == PROBE_MISSING) {
             pthread_mutex_lock(&g_prof_mu);
             uint32_t cur_mask = g_avr.valid_mask;
             pthread_mutex_unlock(&g_prof_mu);
@@ -1662,19 +1732,27 @@ int cec_engine_probe_avr(int full)
                 continue;
         }
 
+        if (prev_gap_ms > 0) {
+            struct timespec gap = { 0, prev_gap_ms * 1000000L };
+            nanosleep(&gap, NULL);
+        }
+        prev_gap_ms = queries[i].gap_ms;
+
         for (int tries = 0; tries < 2; tries++) {
             uint64_t t0 = mono_us();
             int rc = tx_hw_frame(0, 5, &op, 1, 2, 0);
             if (rc != 0) {
-                struct timespec retry_gap = { 0, 80000000 };
+                struct timespec retry_gap = { 0, retry_gap_ns };
                 nanosleep(&retry_gap, NULL);
                 continue;
             }
-            uint64_t dl = mono_us() + 180000ULL;
+            uint64_t dl = mono_us() + wait_us;
             int got = 0;
             while (mono_us() < dl) {
                 if (op == 0x71) {
                     if (__atomic_load_n(&g_vol_updated_us, __ATOMIC_ACQUIRE) > t0) { got = 1; break; }
+                } else if (op == 0x7D) {
+                    if (__atomic_load_n(&g_sam_updated_us, __ATOMIC_ACQUIRE) > t0) { got = 1; break; }
                 } else if (op == 0x83) {
                     if (__atomic_load_n(&g_avr_reply_pa_us, __ATOMIC_ACQUIRE) > t0) { got = 1; break; }
                 } else {
@@ -1683,25 +1761,25 @@ int cec_engine_probe_avr(int full)
                     pthread_mutex_unlock(&g_prof_mu);
                     if (mask & bit) { got = 1; break; }
                 }
-                struct timespec ts = { 0, 8000000 };
+                struct timespec ts = { 0, 6000000 };
                 nanosleep(&ts, NULL);
             }
             if (got)
                 break;
             if (__atomic_load_n(&g_avr_tx_end_us, __ATOMIC_ACQUIRE) > t0 && op == 0xA5)
                 break;
-            struct timespec retry_gap = { 0, 80000000 };
-            nanosleep(&retry_gap, NULL);
+            if (tries == 0) {
+                struct timespec retry_gap = { 0, retry_gap_ns };
+                nanosleep(&retry_gap, NULL);
+            }
         }
-        struct timespec gap = { 0, queries[i].gap_ms * 1000000L };
-        nanosleep(&gap, NULL);
     }
     __atomic_store_n(&g_probing, 0, __ATOMIC_RELEASE);
 
     pthread_mutex_lock(&g_prof_mu);
     uint32_t mask = g_avr.valid_mask;
-    shield_log("AVR profile learned (full=%d): mask=0x%x pa=0x%04x vid=%02x:%02x:%02x ver=0x%02x feat_len=%u sam=%u vol=0x%02x",
-               full, mask, g_avr.pa, g_avr.vendor_id[0], g_avr.vendor_id[1], g_avr.vendor_id[2],
+    shield_log("AVR profile learned (mode=%d): mask=0x%x pa=0x%04x vid=%02x:%02x:%02x ver=0x%02x feat_len=%u sam=%u vol=0x%02x",
+               mode, mask, g_avr.pa, g_avr.vendor_id[0], g_avr.vendor_id[1], g_avr.vendor_id[2],
                g_avr.cec_version, g_avr.features_len, g_avr.sam_on,
                (unsigned)__atomic_load_n(&g_vol_byte, __ATOMIC_ACQUIRE));
     pthread_mutex_unlock(&g_prof_mu);
@@ -1718,13 +1796,35 @@ int cec_engine_nudge_avr(int src_la)
     if (!sam_on)
         return 0;
 
-    uint8_t sam[2] = { 0x7E, 0x01 };
-    int r1 = tx_hw_frame(5, (uint8_t)src_la, sam, 2, 3, 1);
     uint8_t vb = get_reply_vol_byte();
+    uint8_t sam[2] = { 0x7E, 0x01 };
     uint8_t ast[2] = { 0x7A, vb };
-    int r2 = tx_hw_frame(5, (uint8_t)src_la, ast, 2, 3, 1);
-    if (r2 == 0)
+
+    pthread_mutex_lock(&g_tx_mu);
+    int cec_fd = tx_hw_acquire_excl();
+    if (cec_fd < 0) {
+        pthread_mutex_unlock(&g_tx_mu);
+        __atomic_fetch_add(&g_stats.spoof_tx_fail, 1, __ATOMIC_RELAXED);
+        return cec_fd;
+    }
+
+    int r1 = tx_hw_send_locked(5, (uint8_t)src_la, sam, 2, 3);
+    if (r1 == 0) __atomic_fetch_add(&g_stats.spoof_tx_ok, 1, __ATOMIC_RELAXED);
+    else         __atomic_fetch_add(&g_stats.spoof_tx_fail, 1, __ATOMIC_RELAXED);
+
+    struct timespec gap = { 0, 4000000 };
+    nanosleep(&gap, NULL);
+
+    int r2 = tx_hw_send_locked(5, (uint8_t)src_la, ast, 2, 3);
+    if (r2 == 0) {
+        __atomic_fetch_add(&g_stats.spoof_tx_ok, 1, __ATOMIC_RELAXED);
         __atomic_store_n(&g_src_known_vol[src_la], (uint32_t)vb, __ATOMIC_RELEASE);
+    } else {
+        __atomic_fetch_add(&g_stats.spoof_tx_fail, 1, __ATOMIC_RELAXED);
+    }
+
+    close(cec_fd);
+    pthread_mutex_unlock(&g_tx_mu);
     return (r1 == 0 && r2 == 0) ? 0 : (r1 ? r1 : r2);
 }
 

@@ -44,9 +44,9 @@ flowchart LR
    - Native-ACKed presses are never duplicated (and self-calibrate the AVR's average volume step size).
    - Rescued volume/mute keys are coalesced (`+`/`-` cancel out, 1.6 s TTL) and replayed in quiet bus slots as `05:44:<key>` + `05:45` with real hardware `TX_EOM` ACK verification and rescue-collision retry.
    - If the AVR misses `Give Audio Status (0x71)` or discovery queries (`0x83`/`0x8C`/`0x8F`/`0x9F`/`0xA5`/`0x7D`), the TV answers from LA `5` (`CEC_TxCR0.tx_addr_en | tx_addr(5)`) while remaining on LA `0`, then reconciles HUD volume (`RECONCILE 5<src>:7a:<real>`) for Audio-Status-capable sources.
-6. **Smart `TV0_FALLBACK` & Hot-Plug Resilience:**
+6. **Smart `TV0_FALLBACK`, Rescan-Hold & Fast Wake (`supervisor.c`):**
    - Defers `<src>0:44` safety-net recovery by 380 ms and cancels it if `<src>5:44`, TV `05:44` forwarding, or a real `50:7a` change already occurred (eliminates double-stepping on dual-sender consoles like Xbox Series X).
-   - Auto-detects the ARC/eARC port dynamically via `LA 5` across all HDMI ports, checks physical HPD (`hdmiPlugIn`/`connected`/`arcDevice`), resets AVR profile on unplug/swap, schedules backoff re-probes (`3/8/20 s`) for slow-booting AVRs, tracks unsolicited `5f:84` reconnects, and trips a **dead-AVR circuit breaker** (pauses ACK rescue after 4 consecutive NACKs + failed `05:8f` ping, auto-resuming when LA `5` answers again).
+   - Auto-detects the ARC/eARC port dynamically via `LA 5` across all HDMI ports, checks physical HPD (`hdmiPlugIn`/`connected`), holds shielding across transient webOS `eim` SIMPLINK topology rescans (up to 20 s while cables remain plugged), preserves static AVR identity (`PA`/`VID`/`VER`/`FEAT`) across TV Suspend so wake-up only refreshes dynamic `0x7D`+`0x71` and nudges sources immediately, uses adaptive 400 ms wake polling, and trips a **dead-AVR circuit breaker** + automatic software ARC HPD recovery if LA `5` genuinely stops answering.
 
 ---
 
@@ -150,15 +150,18 @@ make CC=arm-linux-gnueabi-gcc OUT=./cec-shield
 ```text
 ├── src/
 │   ├── cec_shield.h       # Shared types and module interfaces
-│   ├── main.c             # CLI, PID lock, signals, hot-plug supervisor
-│   ├── cec_engine.c       # 3-core RT ACK shield, decoder, LA-5 TX, AVR learner, CEC replay, breaker
+│   ├── main.c             # CLI, PID lock, signals, daemon loop wiring
+│   ├── supervisor.c       # Route & recovery supervisor state machine (rescan-hold, fast wake, HPD)
+│   ├── cec_engine.c       # 3-core RT ACK shield, decoder, LA-5 TX, AVR learner, atomic CEC replay, breaker
 │   ├── platform_rtk.c     # Dynamic Realtek rtk-cec MMIO discovery & register verification
-│   ├── webos_route.c      # luna-send route & HPD inspector (any ARC port, multi-source mask)
+│   ├── webos_route.c      # luna-send route & HPD inspector (any ARC port, multi-source mask + lastUniqueId)
 │   ├── config.c           # config.json loader + CLI/env overrides
 │   ├── json.c             # Zero-dependency fixed-point JSON DOM parser & serializer
 │   ├── ext_backend.c      # Optional HTTP (native socket + curl HTTPS + POSIX regex) & exec worker
 │   ├── log.c              # Thread-safe rotating RAM logger
 │   └── crt_arm_min.S      # Minimal ARMv7 _start shim for sysroot-free clang+lld builds
+├── tests/
+│   └── test_supervisor.c  # Deterministic unit tests for route_supervisor_t state transitions
 ├── init.d/67-cec-shield   # webOSbrew startup hook
 ├── examples/              # Sample config.json templates
 ├── install.sh             # One-command TV installer

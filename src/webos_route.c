@@ -294,8 +294,25 @@ void webos_inspect_route(const shield_config_t *cfg, route_state_t *out)
             if (jplug && jplug->type == JSON_BOOL && !jplug->u.b) dev_plugged = 0;
             if (jconn && jconn->type == JSON_BOOL && !jconn->u.b) dev_plugged = 0;
 
+            if (dev_port >= 1 && dev_port <= 4) {
+                if (dev_plugged)
+                    out->plugged_port_mask |= (1u << dev_port);
+                if (cur_in[0] && strcmp(dev_id, cur_in) == 0)
+                    out->active_port = dev_port;
+            }
+
             if (out->arc_port > 0 && dev_port == out->arc_port && dev_plugged)
                 out->arc_port_plugged = 1;
+
+            if (cfg->exclude_name_count == 0 && dev_plugged && !dev_excl &&
+                dev_port >= 1 && dev_port <= 4) {
+                int last_la = json_as_int(json_obj_get(dev, "lastUniqueId"), -1);
+                if (last_la >= 1 && last_la <= 14 && last_la != 5 &&
+                    (!cfg->only_active_input || strcmp(dev_id, cur_in) == 0)) {
+                    out->hint_la_mask |= (1u << last_la);
+                    out->hint_la_port[last_la] = (uint8_t)dev_port;
+                }
+            }
 
             const json_val_t *subs = json_obj_get(dev, "subList");
             if (!subs || subs->type != JSON_ARR)
@@ -336,6 +353,8 @@ void webos_inspect_route(const shield_config_t *cfg, route_state_t *out)
                 uint32_t bit = (1u << la);
                 if (!(out->src_la_mask & bit)) {
                     out->src_la_mask |= bit;
+                    if (dev_port >= 1 && dev_port <= 4)
+                        out->src_la_port[la] = (uint8_t)dev_port;
                     if (src_list_pos < (int)sizeof(src_list) - 24) {
                         src_list_pos += snprintf(src_list + src_list_pos,
                                                  sizeof(src_list) - (size_t)src_list_pos,

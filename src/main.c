@@ -84,17 +84,81 @@ static void format_stats(const shield_stats_t *st, const char *bname, uint32_t h
              st->shared_gaps, st->max_gap_us, st->rt_ok_mask, st->last_vol_byte);
 }
 
-static int is_generic_avr_name(const char *s)
-{
-    return !s || !s[0] || strcmp(s, "AVR") == 0;
-}
-
 static uint64_t mono_sec(void)
 {
     struct timespec t;
     clock_gettime(CLOCK_MONOTONIC, &t);
     return (uint64_t)t.tv_sec;
 }
+
+static void sup_configure(void *ctx, int armed, uint32_t src_la_mask, uint16_t avr_pa_hint)
+{
+    (void)ctx;
+    cec_engine_configure(armed, src_la_mask, avr_pa_hint);
+}
+
+static void sup_reset_avr_profile(void *ctx)
+{
+    (void)ctx;
+    cec_engine_reset_avr_profile();
+}
+
+static void sup_invalidate_dynamic(void *ctx)
+{
+    (void)ctx;
+    cec_engine_invalidate_dynamic_state();
+}
+
+static int sup_probe_avr(void *ctx, int mode)
+{
+    (void)ctx;
+    return cec_engine_probe_avr(mode);
+}
+
+static int sup_nudge_avr(void *ctx, int src_la)
+{
+    (void)ctx;
+    return cec_engine_nudge_avr(src_la);
+}
+
+static int sup_poll_la(void *ctx, int la)
+{
+    (void)ctx;
+    return cec_engine_poll_la(la);
+}
+
+static void sup_get_stats(void *ctx, shield_stats_t *out)
+{
+    (void)ctx;
+    cec_engine_get_stats(out);
+}
+
+static int sup_hpd_kick(void *ctx, int port)
+{
+    (void)ctx;
+    return webos_arc_hpd_kick(port);
+}
+
+static void sup_sleep_ms(void *ctx, int ms)
+{
+    (void)ctx;
+    if (ms <= 0)
+        return;
+    struct timespec ts = { ms / 1000, (long)(ms % 1000) * 1000000L };
+    nanosleep(&ts, NULL);
+}
+
+static const supervisor_ops_t g_sup_ops = {
+    .configure          = sup_configure,
+    .reset_avr_profile  = sup_reset_avr_profile,
+    .invalidate_dynamic = sup_invalidate_dynamic,
+    .probe_avr          = sup_probe_avr,
+    .nudge_avr          = sup_nudge_avr,
+    .poll_la            = sup_poll_la,
+    .get_stats          = sup_get_stats,
+    .hpd_kick           = sup_hpd_kick,
+    .sleep_ms           = sup_sleep_ms,
+};
 
 static void print_usage(const char *prog)
 {
@@ -259,195 +323,16 @@ int main(int argc, char **argv)
                cfg.loaded_path[0] ? cfg.loaded_path : "defaults",
                shield_log_get_level());
 
-    char prev_summary[320] = "";
-    int was_armed = 0;
-    char prev_avr_port[32] = "";
-    char prev_avr_name[64] = "";
-    uint16_t prev_avr_pa = 0;
-    uint32_t nudged_mask = 0;
-    uint32_t prev_announce_seq = 0;
-
-    static const uint64_t reprobe_delays[3] = { 2, 6, 15 };
-    int reprobe_idx = 0;
-    uint64_t next_reprobe_at = 0;
+    route_supervisor_t sup;
+    supervisor_init(&sup, &g_sup_ops, NULL);
     uint64_t last_stats_log = mono_sec();
-
-    /* Software ARC HPD auto-recovery state (rescues AVRs whose CEC freezes after AirPlay/standby) */
-    uint64_t unresponsive_since_s = 0;
-    uint64_t last_hpd_kick_s = 0;
-    int hpd_attempts = 0;
-    uint32_t total_hpd_kicks = 0;
-
-    /* Core bits expected from any CEC 1.4/2.0 AVR: PA(0x01)|VID(0x02)|VER(0x04)|SAM(0x10)|VOL(0x20) */
-    const uint32_t IDEAL_PROFILE_MASK = 0x37u;
 
     while (!g_stop_flag) {
         uint64_t now_s = mono_sec();
         route_state_t rt;
         webos_inspect_route(&cfg, &rt);
 
-        int name_changed = (!is_generic_avr_name(rt.avr_name) &&
-                            !is_generic_avr_name(prev_avr_name) &&
-                            strcmp(rt.avr_name, prev_avr_name) != 0);
-        int avr_swapped = (rt.armed && was_armed && prev_avr_port[0] &&
-                           (strcmp(rt.avr_port, prev_avr_port) != 0 ||
-                            rt.avr_pa != prev_avr_pa ||
-                            name_changed));
-        if ((was_armed && !rt.armed) || avr_swapped) {
-            cec_engine_reset_avr_profile();
-            nudged_mask = 0;
-            reprobe_idx = 0;
-            next_reprobe_at = 0;
-        }
-
-        cec_engine_configure(rt.armed, rt.src_la_mask, rt.avr_pa);
-
-        if (strcmp(rt.summary, prev_summary) != 0) {
-            shield_log("route: %s (armed=%s)", rt.summary, rt.armed ? "true" : "false");
-            snprintf(prev_summary, sizeof(prev_summary), "%s", rt.summary);
-        }
-
-        shield_stats_t st_now;
-        cec_engine_get_stats(&st_now);
-
-        if (rt.armed && rt.src_la_mask != 0) {
-            int need_full_probe = (!was_armed) || avr_swapped;
-            if (!need_full_probe && st_now.avr_announce_seq != prev_announce_seq) {
-                shield_log("avr reconnect/announce detected (seq=%u) -> refreshing profile",
-                           st_now.avr_announce_seq);
-                need_full_probe = 1;
-            }
-            prev_announce_seq = st_now.avr_announce_seq;
-
-            if (need_full_probe) {
-                int pmask = cec_engine_probe_avr(1);
-                cec_engine_get_stats(&st_now);
-                prev_announce_seq = st_now.avr_announce_seq;
-                nudged_mask = 0;
-                shield_log("armed probe mask=0x%x", pmask);
-                if (pmask < 0 || (((uint32_t)pmask) & IDEAL_PROFILE_MASK) != IDEAL_PROFILE_MASK) {
-                    reprobe_idx = 0;
-                    next_reprobe_at = now_s + reprobe_delays[0];
-                } else {
-                    next_reprobe_at = 0;
-                }
-            } else if (next_reprobe_at && now_s >= next_reprobe_at) {
-                if ((st_now.avr_profile_mask & IDEAL_PROFILE_MASK) == IDEAL_PROFILE_MASK) {
-                    next_reprobe_at = 0;
-                } else {
-                    int pmask = cec_engine_probe_avr(0);
-                    cec_engine_get_stats(&st_now);
-                    shield_log("deferred reprobe #%d mask=0x%x", reprobe_idx + 1, pmask);
-                    if (pmask >= 0 && (((uint32_t)pmask) & IDEAL_PROFILE_MASK) == IDEAL_PROFILE_MASK) {
-                        next_reprobe_at = 0;
-                        nudged_mask = 0;
-                    } else {
-                        reprobe_idx++;
-                        if (reprobe_idx < 3)
-                            next_reprobe_at = now_s + reprobe_delays[reprobe_idx];
-                        else
-                            next_reprobe_at = 0;
-                    }
-                }
-            }
-
-            if (!st_now.avr_dead) {
-                uint32_t new_mask = rt.src_la_mask & (~nudged_mask);
-                if (new_mask) {
-                    int order[16];
-                    int ocnt = 0;
-                    if (rt.active_la >= 1 && rt.active_la <= 14 && ((new_mask >> rt.active_la) & 1u))
-                        order[ocnt++] = rt.active_la;
-                    for (int la = 1; la <= 14; la++) {
-                        if (la != 5 && la != rt.active_la && ((new_mask >> la) & 1u))
-                            order[ocnt++] = la;
-                    }
-                    for (int i = 0; i < ocnt && !g_stop_flag; i++) {
-                        int la = order[i];
-                        int nrc = cec_engine_nudge_avr(la);
-                        shield_log("nudge 5%x:7e:01+7a rc=%d", la, nrc);
-                        nudged_mask |= (1u << la);
-                        struct timespec gap = { 0, 60000000 }; /* 60ms */
-                        nanosleep(&gap, NULL);
-                    }
-                }
-            }
-        } else {
-            nudged_mask = 0;
-            next_reprobe_at = 0;
-            prev_announce_seq = st_now.avr_announce_seq;
-        }
-
-        /*
-         * Software ARC HPD auto-recovery:
-         * When TV is Active, soundOutput==external_arc, and the ARC HDMI port is physically plugged,
-         * some AVRs (e.g. NAD C 700 after AirPlay or long TV standby) leave their HDMI-CEC block
-         * completely deaf (NACKing all LA-5 probes) until HPD is toggled. Confirm via two LA-5 CEC
-         * pings before issuing LG's native /dev/video12 HPD restart on system.arcPort (max 2 tries,
-         * 45s cooldown; resets on suspend, unplug, soundOutput change, or healthy AVR response).
-         */
-        if (!rt.tv_active || !rt.sound_arc || !rt.arc_port_plugged) {
-            unresponsive_since_s = 0;
-            hpd_attempts = 0;
-        } else if (rt.armed && !st_now.avr_dead && (st_now.avr_profile_mask & ~1u) != 0u) {
-            unresponsive_since_s = 0;
-            hpd_attempts = 0;
-        } else if (cfg.auto_hpd_recover && rt.arc_port >= 1 && rt.arc_port <= 4) {
-            int avr_unresp = (!rt.avr_found) ||
-                             (rt.armed && st_now.avr_dead) ||
-                             (rt.armed && (st_now.avr_profile_mask & ~1u) == 0u);
-            if (avr_unresp) {
-                uint64_t now_chk = mono_sec();
-                if (unresponsive_since_s == 0)
-                    unresponsive_since_s = now_chk;
-                uint64_t wait_s = rt.armed ? 2ULL : 4ULL;
-                if (hpd_attempts < 2 &&
-                    now_chk >= unresponsive_since_s + wait_s &&
-                    (last_hpd_kick_s == 0 || now_chk >= last_hpd_kick_s + 30ULL)) {
-                    int p1 = cec_engine_poll_la(5);
-                    int p2 = p1;
-                    if (p1 != 0) {
-                        struct timespec pg = { 0, 150000000 }; /* 150ms */
-                        nanosleep(&pg, NULL);
-                        p2 = cec_engine_poll_la(5);
-                    }
-                    if (p1 == 0 || p2 == 0) {
-                        /* AVR actually answered CEC; do not kick HPD */
-                        unresponsive_since_s = mono_sec();
-                        if (rt.armed && (st_now.avr_profile_mask & ~1u) == 0u) {
-                            int pmask = cec_engine_probe_avr(1);
-                            shield_log("la5 alive on HPD check -> reprobe mask=0x%x", pmask);
-                        }
-                    } else {
-                        hpd_attempts++;
-                        last_hpd_kick_s = mono_sec();
-                        unresponsive_since_s = 0;
-                        int krc = webos_arc_hpd_kick(rt.arc_port);
-                        if (krc == 0)
-                            total_hpd_kicks++;
-                        shield_log("ARC HPD recovery #%d/2: HDMI_%d plugged & LA-5 NACK -> offonHPD rc=%d",
-                                   hpd_attempts, rt.arc_port, krc);
-                        cec_engine_reset_avr_profile();
-                        nudged_mask = 0;
-                        reprobe_idx = 0;
-                        next_reprobe_at = 0;
-                    }
-                }
-            } else {
-                unresponsive_since_s = 0;
-            }
-        }
-
-        was_armed = rt.armed;
-        if (rt.armed) {
-            snprintf(prev_avr_port, sizeof(prev_avr_port), "%s", rt.avr_port);
-            snprintf(prev_avr_name, sizeof(prev_avr_name), "%s", rt.avr_name);
-            prev_avr_pa = rt.avr_pa;
-        } else {
-            prev_avr_port[0] = '\0';
-            prev_avr_name[0] = '\0';
-            prev_avr_pa = 0;
-        }
+        supervisor_step(&sup, &cfg, now_s, &rt, &g_stop_flag);
 
         if (g_dump_flag || (now_s - last_stats_log >= 300)) {
             g_dump_flag = 0;
@@ -455,11 +340,15 @@ int main(int argc, char **argv)
             shield_stats_t st;
             cec_engine_get_stats(&st);
             char sbuf[352];
-            format_stats(&st, bname, total_hpd_kicks, sbuf, sizeof(sbuf));
+            format_stats(&st, bname, sup.total_hpd_kicks, sbuf, sizeof(sbuf));
             shield_log("stats: %s", sbuf);
         }
 
-        for (int i = 0; i < 20; i++) {
+        int poll_ms = supervisor_next_poll_ms(&sup, mono_sec());
+        int slices = poll_ms / 100;
+        if (slices < 1)
+            slices = 1;
+        for (int i = 0; i < slices; i++) {
             if (g_stop_flag || g_dump_flag)
                 break;
             struct timespec ts = { 0, 100000000 }; /* 100ms */
@@ -471,7 +360,7 @@ int main(int argc, char **argv)
     shield_stats_t st_final;
     cec_engine_get_stats(&st_final);
     char sbuf[352];
-    format_stats(&st_final, bname, total_hpd_kicks, sbuf, sizeof(sbuf));
+    format_stats(&st_final, bname, sup.total_hpd_kicks, sbuf, sizeof(sbuf));
     shield_log("stopping; final stats: %s", sbuf);
 
     cec_engine_stop();

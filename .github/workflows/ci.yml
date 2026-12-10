@@ -26,10 +26,11 @@ jobs:
             python3 -m json.tool "$f" >/dev/null
           done
 
-      - name: Build native Linux x86_64 (gcc -Wall -Wextra -Werror)
+      - name: Build native Linux x86_64 and run unit tests (gcc -Wall -Wextra -Werror)
         run: |
           make CC=gcc OUT=./cec-shield-x86_64
           ./cec-shield-x86_64 --version
+          make CC=gcc test
 
       - name: Build static ARMv7 (musl via zig cc)
         run: |
