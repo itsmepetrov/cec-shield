@@ -507,6 +507,111 @@ static void test_nudge_retries_transient_failure(void)
     assert((sup.nudged_mask & (1u << 4)) != 0);
 }
 
+static route_state_t make_suspend_route(void)
+{
+    route_state_t rt;
+    memset(&rt, 0, sizeof(rt));
+    rt.active_la = -1;
+    snprintf(rt.summary, sizeof(rt.summary), "power=Suspend");
+    return rt;
+}
+
+/* Matches webos_inspect_route() early return on soundOutput=tv_speaker (arc_port_plugged=0) */
+static route_state_t make_tv_speaker_route(void)
+{
+    route_state_t rt;
+    memset(&rt, 0, sizeof(rt));
+    rt.tv_active = 1;
+    rt.active_la = -1;
+    snprintf(rt.summary, sizeof(rt.summary), "soundOutput=tv_speaker");
+    return rt;
+}
+
+/* 11. HPD kick's transient tv_speaker blip MUST NOT reset hpd_attempts into an infinite loop */
+static void test_hpd_recovery_no_infinite_loop_across_tv_speaker_blip(void)
+{
+    shield_config_t cfg;
+    init_cfg(&cfg);
+    mock_ctx_t m = { .probe_dyn_adds = 0, .probe_missing_adds = 0, .poll_rc = -7 };
+    route_supervisor_t sup;
+    supervisor_init(&sup, &g_mock_ops, &m);
+    volatile int stop = 0;
+
+    route_state_t rt_no_avr = make_active_route();
+    rt_no_avr.armed = 0;
+    rt_no_avr.avr_found = 0;
+    rt_no_avr.avr_pa = 0;
+    rt_no_avr.src_la_mask = 0;
+    memset(rt_no_avr.src_la_port, 0, sizeof(rt_no_avr.src_la_port));
+
+    route_state_t rt_tv_spk = make_tv_speaker_route();
+
+    /* Attempt #1 triggers after 4s of no_avr_la5 + NACK */
+    supervisor_step(&sup, &cfg, 100, &rt_no_avr, &stop);
+    supervisor_step(&sup, &cfg, 104, &rt_no_avr, &stop);
+    assert(m.hpd_kicks == 1 && sup.hpd_attempts == 1);
+
+    /* Our own HPD kick causes webOS to report tv_speaker for 3s, then back to external_arc + no_avr_la5 */
+    supervisor_step(&sup, &cfg, 105, &rt_tv_spk, &stop);
+    supervisor_step(&sup, &cfg, 107, &rt_tv_spk, &stop);
+    assert(sup.hpd_attempts == 1); /* MUST NOT reset! */
+
+    /* Still silent after 30s cooldown -> attempt #2 triggers */
+    supervisor_step(&sup, &cfg, 110, &rt_no_avr, &stop);
+    assert(m.hpd_kicks == 1);
+    supervisor_step(&sup, &cfg, 134, &rt_no_avr, &stop);
+    assert(m.hpd_kicks == 2 && sup.hpd_attempts == 2);
+
+    /* Transient tv_speaker blip after attempt #2 still must NOT reset */
+    supervisor_step(&sup, &cfg, 135, &rt_tv_spk, &stop);
+    supervisor_step(&sup, &cfg, 138, &rt_tv_spk, &stop);
+    assert(sup.hpd_attempts == 2);
+
+    /* Even 60s later, exhausted cap (2/2) MUST stop kicking */
+    supervisor_step(&sup, &cfg, 145, &rt_no_avr, &stop);
+    supervisor_step(&sup, &cfg, 200, &rt_no_avr, &stop);
+    assert(m.hpd_kicks == 2 && sup.hpd_attempts == 2);
+
+    /* Explicit sustained user switch to tv_speaker (>15s after kick) DOES reset attempts */
+    supervisor_step(&sup, &cfg, 205, &rt_tv_spk, &stop);
+    assert(sup.hpd_attempts == 0);
+}
+
+/* 12. Preserved static profile (0x0f) after wake must NOT mask dead dynamic CEC (SAM|VOL == 0) */
+static void test_hpd_recovery_fast_trigger_with_preserved_static_profile(void)
+{
+    shield_config_t cfg;
+    init_cfg(&cfg);
+    mock_ctx_t m = { .probe_dyn_adds = 0x30u, .probe_missing_adds = 0x0Fu, .poll_rc = 0 };
+    route_supervisor_t sup;
+    supervisor_init(&sup, &g_mock_ops, &m);
+    volatile int stop = 0;
+
+    /* Boot & learn full 0x3f profile */
+    route_state_t rt = make_active_route();
+    supervisor_step(&sup, &cfg, 10, &rt, &stop);
+    assert(m.profile_mask == 0x3Fu);
+
+    /* Suspend preserves static 0x0f, clears dynamic 0x30 */
+    route_state_t rt_susp = make_suspend_route();
+    supervisor_step(&sup, &cfg, 20, &rt_susp, &stop);
+    assert(m.profile_mask == 0x0Fu);
+
+    /* Wake with dead AVR CEC: dynamic probes add 0, LA-5 polls NACK, EIM still caches C700 */
+    m.probe_dyn_adds = 0;
+    m.probe_missing_adds = 0;
+    m.poll_rc = -7;
+
+    supervisor_step(&sup, &cfg, 30, &rt, &stop);
+    assert(m.profile_mask == 0x0Fu);
+    assert(m.hpd_kicks == 0);
+
+    /* After 2s debounce (NOT 25s!), HPD recovery must fire immediately */
+    supervisor_step(&sup, &cfg, 32, &rt, &stop);
+    assert(m.hpd_kicks == 1 && sup.hpd_attempts == 1);
+    assert(m.poll_calls == 2);
+}
+
 int main(void)
 {
     test_eim_rescan_hold_zero_downtime();
@@ -519,6 +624,8 @@ int main(void)
     test_avr_announce_fast_refresh_only();
     test_wake_with_last_unique_id_hint();
     test_nudge_retries_transient_failure();
-    printf("all 10 supervisor tests PASSED\n");
+    test_hpd_recovery_no_infinite_loop_across_tv_speaker_blip();
+    test_hpd_recovery_fast_trigger_with_preserved_static_profile();
+    printf("all 12 supervisor tests PASSED\n");
     return 0;
 }

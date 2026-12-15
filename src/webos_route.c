@@ -184,18 +184,11 @@ int webos_get_arc_port(void)
     return port;
 }
 
-int webos_arc_hpd_kick(int port)
+static int v4l2_set_hdmi_hpd(int fd, int port, uint32_t hpd_state)
 {
-    if (port < 1 || port > 4)
-        return -EINVAL;
-
-    int fd = open(LG_V4L2_HDMI_DEV, O_RDWR | O_CLOEXEC);
-    if (fd < 0)
-        return -errno;
-
     struct v4l2_ext_hdmi_hpd_abi hpd;
     hpd.port = (uint32_t)port;
-    hpd.hpd_state = 2u; /* HPD restart (OFF -> ON) */
+    hpd.hpd_state = hpd_state;
 
     struct v4l2_ext_control_abi ctrl;
     memset(&ctrl, 0, sizeof(ctrl));
@@ -209,9 +202,46 @@ int webos_arc_hpd_kick(int port)
     ctrls.count = 1u;
     ctrls.controls = &ctrl;
 
-    int rc = 0;
     if (ioctl(fd, LG_VIDIOC_S_EXT_CTRLS, &ctrls) < 0)
-        rc = -errno;
+        return -errno;
+    return 0;
+}
+
+int webos_arc_hpd_kick(int port)
+{
+    if (port < 1 || port > 4)
+        return -EINVAL;
+
+    int fd = open(LG_V4L2_HDMI_DEV, O_RDWR | O_CLOEXEC);
+    if (fd < 0)
+        return -errno;
+
+    /*
+     * Use an explicit 3000ms HPD LOW -> HIGH pulse (state 0 -> 1) instead of the kernel's
+     * short 700ms restart (state 2). Stuck eARC/CEC receivers (e.g. dw-hdmi in [eARC] read
+     * cap err + LA-5 NACK loops) require a multi-second HPD drop to reinitialize cleanly.
+     * Fall back to state 2 if a driver rejects explicit state 0.
+     */
+    int rc = v4l2_set_hdmi_hpd(fd, port, 0u);
+    if (rc != 0) {
+        rc = v4l2_set_hdmi_hpd(fd, port, 2u);
+        close(fd);
+        return rc;
+    }
+
+    uint64_t end_ms = now_ms() + 3000ULL;
+    while (1) {
+        uint64_t cur = now_ms();
+        if (cur >= end_ms)
+            break;
+        uint64_t rem = end_ms - cur;
+        struct timespec ts;
+        ts.tv_sec = (time_t)(rem / 1000ULL);
+        ts.tv_nsec = (long)((rem % 1000ULL) * 1000000ULL);
+        nanosleep(&ts, NULL);
+    }
+
+    rc = v4l2_set_hdmi_hpd(fd, port, 1u);
     close(fd);
     return rc;
 }

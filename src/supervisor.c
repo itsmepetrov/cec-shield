@@ -6,12 +6,15 @@
 #include <string.h>
 
 /* Core static identity bits expected on any CEC 1.4/2.0 AVR: PA(0x01)|VID(0x02)|VER(0x04) */
-#define STATIC_PROFILE_MASK UINT32_C(0x07)
+#define STATIC_PROFILE_MASK  UINT32_C(0x07)
+/* Live dynamic bits invalidated across suspend: SAM(0x10)|VOL(0x20) */
+#define DYNAMIC_PROFILE_MASK UINT32_C(0x30)
 /* Ideal operational profile: PA|VID|VER|SAM(0x10)|VOL(0x20) */
-#define IDEAL_PROFILE_MASK  UINT32_C(0x37)
+#define IDEAL_PROFILE_MASK   UINT32_C(0x37)
 
-#define FAST_POLL_WINDOW_S  UINT64_C(8)
-#define NUDGE_MAX_FAILS     2u
+#define FAST_POLL_WINDOW_S   UINT64_C(8)
+#define HPD_BLIP_GRACE_S     UINT64_C(15)
+#define NUDGE_MAX_FAILS      2u
 
 static const uint64_t g_reprobe_delays[3] = { 2, 6, 15 };
 
@@ -114,13 +117,35 @@ static int maybe_recover_arc_hpd(route_supervisor_t *sup, const shield_config_t 
                                  uint64_t now_s, const route_state_t *rt,
                                  const shield_stats_t *st_now, int eff_armed)
 {
-    if (!rt->tv_active || !rt->sound_arc || !rt->arc_port_plugged) {
+    if (!rt->tv_active) {
         sup->unresponsive_since_s = 0;
         sup->hpd_attempts = 0;
         return 0;
     }
 
-    if (rt->avr_found && !st_now->avr_dead && (st_now->avr_profile_mask & ~1u) != 0u) {
+    if (!rt->sound_arc) {
+        sup->unresponsive_since_s = 0;
+        /*
+         * webos_inspect_route() returns early on soundOutput != external_arc (leaving
+         * arc_port_plugged=0). Our own ARC HPD pulse briefly makes webOS fall back to
+         * soundOutput=tv_speaker for ~2-5s while eARC renegotiates — ignore transient
+         * !sound_arc blips within HPD_BLIP_GRACE_S so hpd_attempts isn't reset into an
+         * infinite retry loop.
+         */
+        if (sup->last_hpd_kick_s == 0 || now_s >= sup->last_hpd_kick_s + HPD_BLIP_GRACE_S)
+            sup->hpd_attempts = 0;
+        return 0;
+    }
+
+    if (!rt->arc_port_plugged) {
+        sup->unresponsive_since_s = 0;
+        sup->hpd_attempts = 0;
+        return 0;
+    }
+
+    /* Require a live dynamic response (SAM or VOL), not just static identity preserved across suspend */
+    if (rt->avr_found && !st_now->avr_dead &&
+        (st_now->avr_profile_mask & DYNAMIC_PROFILE_MASK) != 0u) {
         sup->unresponsive_since_s = 0;
         sup->hpd_attempts = 0;
         return 0;
@@ -131,7 +156,8 @@ static int maybe_recover_arc_hpd(route_supervisor_t *sup, const shield_config_t 
 
     int avr_unresp = (!rt->avr_found) ||
                      (eff_armed && st_now->avr_dead) ||
-                     (rt->avr_found && eff_armed && (st_now->avr_profile_mask & ~1u) == 0u);
+                     (rt->avr_found && eff_armed &&
+                      (st_now->avr_profile_mask & DYNAMIC_PROFILE_MASK) == 0u);
     if (!avr_unresp) {
         sup->unresponsive_since_s = 0;
         return 0;
@@ -143,7 +169,7 @@ static int maybe_recover_arc_hpd(route_supervisor_t *sup, const shield_config_t 
     /*
      * When EIM doesn't list LA-5 (no_avr_la5, including during rescan-hold), wait 4s
      * before probing LA-5 so normal SIMPLINK rescans don't cause unnecessary polls.
-     * When EIM lists LA-5 but CEC is dead/silent, check after 2s.
+     * When EIM lists LA-5 but CEC is dead/silent (no SAM/VOL replies), check after 2s.
      */
     uint64_t wait_s = rt->avr_found ? 2ULL : 4ULL;
     if (sup->hpd_attempts >= 2 ||
@@ -163,7 +189,8 @@ static int maybe_recover_arc_hpd(route_supervisor_t *sup, const shield_config_t 
     if (p1 == 0 || p2 == 0) {
         /* AVR answered CEC directly — do NOT kick HPD */
         sup->unresponsive_since_s = now_s;
-        if (rt->avr_found && eff_armed && (st_now->avr_profile_mask & ~1u) == 0u) {
+        if (rt->avr_found && eff_armed &&
+            (st_now->avr_profile_mask & DYNAMIC_PROFILE_MASK) == 0u) {
             int pmask = sup->ops->probe_avr(sup->ops_ctx, PROBE_DYNAMIC_ONLY);
             shield_log("la5 alive on HPD check -> dynamic probe mask=0x%x", pmask);
         }
@@ -176,7 +203,7 @@ static int maybe_recover_arc_hpd(route_supervisor_t *sup, const shield_config_t 
     int krc = sup->ops->hpd_kick(sup->ops_ctx, rt->arc_port);
     if (krc == 0)
         sup->total_hpd_kicks++;
-    shield_log("ARC HPD recovery #%d/2: HDMI_%d plugged & LA-5 NACK -> offonHPD rc=%d",
+    shield_log("ARC HPD recovery #%d/2: HDMI_%d plugged & LA-5 NACK -> hpd_pulse(3s) rc=%d",
                sup->hpd_attempts, rt->arc_port, krc);
 
     sup->ops->configure(sup->ops_ctx, 0, 0, 0);
@@ -422,7 +449,7 @@ void supervisor_step(route_supervisor_t *sup, const shield_config_t *cfg,
     if (maybe_recover_arc_hpd(sup, cfg, now_s, rt, &st_now, eff_armed)) {
         eff_armed = 0;
         sup->state = SUP_WAKING;
-        sup->fast_poll_until_s = now_s + FAST_POLL_WINDOW_S;
+        sup->fast_poll_until_s = now_s + FAST_POLL_WINDOW_S + 4ULL;
     }
 
     sup->was_armed = eff_armed;
